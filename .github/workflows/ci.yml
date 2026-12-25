@@ -30,10 +30,10 @@ jobs:
       - name: Install package and validation tools
         run: |
           python -m pip install --upgrade pip 'setuptools>=83.0.0'
-          python -m pip install -e '.[dev]' pip-audit
+          python -m pip install -e '.[dev]'
 
       - name: Audit runtime dependencies
-        run: pip-audit
+        run: pipx run pip-audit --path "$(python -c 'import site; print(site.getsitepackages()[0])')"
 
       - name: Compile package
         run: python -m compileall -q src
