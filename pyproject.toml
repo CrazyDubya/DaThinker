@@ -30,3 +30,5 @@ where = ["src"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["live: calls the OpenRouter API and spends credit"]
+addopts = "-m 'not live'"

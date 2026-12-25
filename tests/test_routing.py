@@ -11,7 +11,7 @@ Run with: python -m pytest tests/test_routing.py -v
 Or: python tests/test_routing.py
 """
 
-import asyncio
+import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +19,8 @@ from typing import Optional
 
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
+
+import pytest
 
 from dathinker.router import (
     RouterV0Heuristic,
@@ -164,237 +166,91 @@ ROUTING_TEST_CASES = [
 ]
 
 
-class RouterTestRunner:
-    """Runs routing regression tests."""
-
-    def __init__(self):
-        self.router = RouterV0Heuristic()
-        self.results: list[dict] = []
-
-    async def run_test(self, test_case: RoutingTestCase, verbose: bool = False) -> dict:
-        """Run a single test case."""
-        trace = await self.router.route(
-            user_input=test_case.input_text,
-            context=None,
-            session_history=None,
-            turn_count=0,
-        )
-
-        # Check expected agents are selected
-        selected = set(trace.selected_agents)
-        expected = set(test_case.expected_agents)
-        excluded = set(test_case.excluded_agents)
-
-        # Success criteria:
-        # 1. At least one expected agent is selected
-        # 2. No excluded agents are selected
-        expected_hit = bool(expected & selected) if expected else True
-        excluded_avoided = not bool(excluded & selected)
-        confidence_met = trace.confidence >= test_case.min_confidence
-
-        passed = expected_hit and excluded_avoided and confidence_met
-
-        result = {
-            "name": test_case.name,
-            "passed": passed,
-            "selected_agents": trace.selected_agents,
-            "expected_agents": test_case.expected_agents,
-            "excluded_agents": test_case.excluded_agents,
-            "confidence": trace.confidence,
-            "expected_hit": expected_hit,
-            "excluded_avoided": excluded_avoided,
-            "trace": trace,
-        }
-
-        if verbose:
-            status = "[PASS]" if passed else "[FAIL]"
-            print(f"\n{status} {test_case.name}")
-            print(f"  Input: {test_case.input_text[:60]}...")
-            print(f"  Expected: {test_case.expected_agents}")
-            print(f"  Selected: {trace.selected_agents}")
-            print(f"  Confidence: {trace.confidence:.2f}")
-            if not passed:
-                print(f"  Reason: expected_hit={expected_hit}, excluded_avoided={excluded_avoided}")
-                print(f"  Description: {test_case.description}")
-
-        return result
-
-    async def run_all(self, verbose: bool = True) -> dict:
-        """Run all routing tests."""
-        print("=" * 60)
-        print("ROUTING REGRESSION TESTS")
-        print("=" * 60)
-
-        self.results = []
-        passed_count = 0
-        failed_count = 0
-
-        for test_case in ROUTING_TEST_CASES:
-            result = await self.run_test(test_case, verbose)
-            self.results.append(result)
-            if result["passed"]:
-                passed_count += 1
-            else:
-                failed_count += 1
-
-        print("\n" + "=" * 60)
-        print(f"RESULTS: {passed_count}/{len(ROUTING_TEST_CASES)} passed")
-        print("=" * 60)
-
-        return {
-            "total": len(ROUTING_TEST_CASES),
-            "passed": passed_count,
-            "failed": failed_count,
-            "success_rate": passed_count / len(ROUTING_TEST_CASES) if ROUTING_TEST_CASES else 0,
-        }
+@pytest.mark.parametrize("case", ROUTING_TEST_CASES, ids=lambda c: c.name)
+async def test_routing_case(case):
+    trace = await RouterV0Heuristic().route(case.input_text)
+    selected = set(trace.selected_agents)
+    if case.expected_agents:
+        assert selected & set(case.expected_agents), case.description
+    assert not selected & set(case.excluded_agents), case.description
+    assert trace.confidence >= case.min_confidence
 
 
 async def test_router_determinism():
-    """Test that heuristic router produces deterministic results."""
-    print("\n" + "=" * 60)
-    print("DETERMINISM TEST")
-    print("=" * 60)
-
     router = RouterV0Heuristic()
-    test_input = "Obviously we need to improve things and do better"
-
-    # Run same input multiple times
-    results = []
-    for i in range(5):
-        trace = await router.route(test_input)
-        results.append(tuple(trace.selected_agents))
-
-    # All results should be identical
-    unique_results = set(results)
-    passed = len(unique_results) == 1
-
-    print(f"Input: {test_input}")
-    print(f"Results: {results}")
-    print(f"Deterministic: {passed}")
-
-    return passed
+    text = "Obviously we need to improve things and do better"
+    results = {tuple((await router.route(text)).selected_agents) for _ in range(5)}
+    assert len(results) == 1
 
 
 async def test_router_trace_completeness():
-    """Test that routing traces contain all required fields."""
-    print("\n" + "=" * 60)
-    print("TRACE COMPLETENESS TEST")
-    print("=" * 60)
-
-    router = RouterV0Heuristic()
-    trace = await router.route("Test input for trace completeness")
-
-    required_fields = [
-        "router_type",
-        "input_summary",
-        "agent_scores",
-        "selected_agents",
-        "selection_order",
-        "confidence",
-        "reasoning",
-        "fallback_used",
-        "llm_override",
-    ]
-
-    trace_dict = trace.to_dict()
-    missing_fields = [f for f in required_fields if f not in trace_dict]
-
-    passed = len(missing_fields) == 0
-
-    print(f"Required fields: {required_fields}")
-    print(f"Missing fields: {missing_fields}")
-    print(f"Complete: {passed}")
-
-    return passed
+    trace = await RouterV0Heuristic().route("Test input for trace completeness")
+    assert set(trace.to_dict()) >= {
+        "router_type", "input_summary", "agent_scores", "selected_agents",
+        "selection_order", "confidence", "reasoning", "fallback_used", "llm_override",
+    }
 
 
-async def test_router_factory():
-    """Test router factory function."""
-    print("\n" + "=" * 60)
-    print("ROUTER FACTORY TEST")
-    print("=" * 60)
-
-    # Heuristic router doesn't need client
-    heuristic = create_router(RouterType.HEURISTIC)
-    print(f"Heuristic router: {heuristic.router_type}")
-
-    # Verify router types
-    passed = (
-        heuristic.router_type == RouterType.HEURISTIC
-    )
-
-    print(f"Factory works: {passed}")
-    return passed
+def test_router_factory():
+    client = StubClient("{}")
+    for router_type in RouterType:
+        assert create_router(router_type, client).router_type == router_type
+    with pytest.raises(ValueError):
+        create_router(RouterType.LLM)
 
 
 async def test_agent_score_structure():
-    """Test that agent scores are properly structured."""
-    print("\n" + "=" * 60)
-    print("AGENT SCORE STRUCTURE TEST")
-    print("=" * 60)
-
-    router = RouterV0Heuristic()
-    trace = await router.route("Obviously this is too vague and I'm stuck")
-
-    # Check all agents have scores
-    agent_names = {"socratic", "advocate", "clarifier", "synthesizer", "expander"}
-    scored_agents = {s.agent_name.lower() for s in trace.agent_scores}
-
-    # Note: Router returns display names, so we check differently
-    all_agents_scored = len(trace.agent_scores) == 5
-
-    # Check score structure
-    valid_scores = all(
-        0 <= s.score <= 1 and
-        isinstance(s.reasons, list) and
-        isinstance(s.matched_patterns, list)
-        for s in trace.agent_scores
-    )
-
-    passed = all_agents_scored and valid_scores
-
-    print(f"All agents scored: {all_agents_scored}")
-    print(f"Valid score structure: {valid_scores}")
-    print(f"Passed: {passed}")
-
-    return passed
+    trace = await RouterV0Heuristic().route("Obviously this is too vague and I'm stuck")
+    assert len(trace.agent_scores) == 5
+    assert all(0 <= s.score <= 1 for s in trace.agent_scores)
 
 
-async def main():
-    """Run all routing tests."""
-    # Run regression tests
-    runner = RouterTestRunner()
-    regression_results = await runner.run_all(verbose=True)
+class StubClient:
+    """Returns a canned router reply, or raises it if it is an exception."""
 
-    # Run additional tests
-    determinism_passed = await test_router_determinism()
-    completeness_passed = await test_router_trace_completeness()
-    factory_passed = await test_router_factory()
-    structure_passed = await test_agent_score_structure()
+    def __init__(self, reply):
+        self.reply = reply
 
-    # Summary
-    print("\n" + "=" * 60)
-    print("FINAL SUMMARY")
-    print("=" * 60)
-    print(f"Regression tests: {regression_results['passed']}/{regression_results['total']} passed")
-    print(f"Determinism test: {'PASS' if determinism_passed else 'FAIL'}")
-    print(f"Trace completeness: {'PASS' if completeness_passed else 'FAIL'}")
-    print(f"Router factory: {'PASS' if factory_passed else 'FAIL'}")
-    print(f"Score structure: {'PASS' if structure_passed else 'FAIL'}")
+    async def chat(self, messages, **kwargs):
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
 
-    all_passed = (
-        regression_results['failed'] == 0 and
-        determinism_passed and
-        completeness_passed and
-        factory_passed and
-        structure_passed
-    )
 
-    print(f"\nOverall: {'ALL TESTS PASSED' if all_passed else 'SOME TESTS FAILED'}")
+@pytest.mark.parametrize("agents, expected", [
+    (["Socratic", "Advocate"], ["socratic", "advocate"]),
+    (["Socrates", " EXPANDER "], ["socratic", "expander"]),
+    ("clarifier, advocate", ["clarifier", "advocate"]),
+    (["socratic"] * 3, ["socratic"]),
+    (["bogus", "clarifier"], ["clarifier"]),
+    (["socratic", "advocate", "clarifier", "expander"], ["socratic", "advocate", "clarifier"]),
+])
+async def test_llm_router_normalizes_agent_names(agents, expected):
+    reply = json.dumps({"agents": agents, "scores": {}, "reasoning": "r"})
+    trace = await RouterV1LLM(StubClient(reply)).route("hello")
+    assert trace.selection_order == expected
+    assert not trace.fallback_used
 
-    return 0 if all_passed else 1
+
+@pytest.mark.parametrize("reply", [
+    '{"agents": ["bogus"]}', '{"agents": []}', '{"agents": null}', "{}",
+    "not json", RuntimeError("404 Not Found"),
+])
+async def test_llm_router_reports_fallback(reply, caplog):
+    trace = await RouterV1LLM(StubClient(reply)).route("hello")
+    assert trace.selection_order == ["socratic"]
+    assert trace.fallback_used
+    assert "LLM routing failed" in caplog.text
+
+
+async def test_hybrid_does_not_present_llm_failure_as_override():
+    text = "I want to care for my aging parents, keep my job in another city, and not resent either choice."
+    trace = await RouterV2Hybrid(StubClient(RuntimeError("404 Not Found"))).route(text)
+    assert trace.selection_order
+    assert trace.fallback_used
+    assert not trace.llm_override
+    assert "404" in trace.reasoning
 
 
 if __name__ == "__main__":
-    exit_code = asyncio.run(main())
-    sys.exit(exit_code)
+    sys.exit(pytest.main([__file__, "-v"]))

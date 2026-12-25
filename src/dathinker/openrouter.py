@@ -8,7 +8,6 @@ Security notes:
 
 import asyncio
 import os
-import ssl
 import httpx
 import logging
 from typing import AsyncIterator
@@ -38,8 +37,8 @@ class OpenRouterClient:
 
     # Cost-effective models - cheap but good quality (paid tier)
     MODELS = {
-        # Fast: For quick meta-decisions, agent selection (~$0.10/M tokens)
-        "fast": "google/gemma-2-9b-it",
+        # Fast: For quick meta-decisions, agent selection
+        "fast": "meta-llama/llama-3.1-8b-instruct",
         # Balanced: Good quality for agent responses (~$0.07/M input, $0.07/M output)
         "balanced": "meta-llama/llama-3.1-8b-instruct",
         # Reasoning: Better model for complex thinking (~$0.15/M input, $0.60/M output)
@@ -83,11 +82,12 @@ class OpenRouterClient:
         return "****"
 
     def _create_client(self) -> httpx.AsyncClient:
-        """Create an httpx client with SSL verification disabled for environments with cert issues."""
-        return httpx.AsyncClient(
-            timeout=90.0,
-            verify=False,  # Disable SSL verification for cert issues in some environments
-        )
+        """Create an httpx client.
+
+        TLS verification must stay on: every request carries the API key.
+        Behind a proxy with a private CA, set SSL_CERT_FILE instead.
+        """
+        return httpx.AsyncClient(timeout=90.0)
 
     async def chat(
         self,

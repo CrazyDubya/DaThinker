@@ -145,7 +145,7 @@ asyncio.run(main())
 ## Running Tests
 
 ```bash
-# Run all tests
+# Run all offline tests
 pytest tests/ -v
 
 # Run specific test suites
@@ -153,15 +153,15 @@ pytest tests/test_routing.py -v          # Routing tests
 pytest tests/test_agent_constraints.py -v # Agent behavior tests
 pytest tests/test_session_controls.py -v  # Session control tests
 
-# Run original test harness
-python tests/test_harness.py
+# Run the live tests (calls OpenRouter, uses credit; excluded by default)
+pytest tests/test_harness.py -m live
 ```
 
 ## Models Used
 
 DaThinker uses cost-effective models via OpenRouter:
 
-- **Fast**: `google/gemma-2-9b-it` - For quick meta-decisions (~$0.10/M tokens)
+- **Fast**: `meta-llama/llama-3.1-8b-instruct` - For quick meta-decisions
 - **Balanced**: `meta-llama/llama-3.1-8b-instruct` - Default for agents (~$0.07/M tokens)
 - **Reasoning**: `openai/gpt-4o-mini` - For complex reasoning (~$0.15-0.60/M tokens)
 

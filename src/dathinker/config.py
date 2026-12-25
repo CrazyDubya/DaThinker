@@ -32,7 +32,7 @@ class DaThinkerConfig:
 
     # Model Configuration
     default_model: str = "balanced"
-    fast_model: str = "google/gemma-2-9b-it"
+    fast_model: str = "meta-llama/llama-3.1-8b-instruct"
     balanced_model: str = "meta-llama/llama-3.1-8b-instruct"
     reasoning_model: str = "openai/gpt-4o-mini"
 

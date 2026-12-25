@@ -474,7 +474,7 @@ class AdaptiveTestRunner:
                 else scenario.input_text
             )
 
-            responses = await self.orchestrator.think_adaptive(test_input)
+            responses, _ = await self.orchestrator.think_adaptive(test_input)
 
             for response in responses:
                 agent_responses.append({
@@ -610,7 +610,7 @@ class AdaptiveTestRunner:
 # SECURITY-ONLY TESTS (No API calls)
 # =============================================================================
 
-def test_security_module_offline():
+def run_security_module_checks() -> bool:
     """Run security module tests without API calls."""
     print("\n" + "="*60)
     print("SECURITY MODULE TESTS (Offline)")
@@ -667,6 +667,10 @@ def test_security_module_offline():
     return failed == 0
 
 
+def test_security_module_offline():
+    assert run_security_module_checks()
+
+
 # =============================================================================
 # MAIN
 # =============================================================================
@@ -681,12 +685,12 @@ async def main():
     if not os.environ.get("OPENROUTER_API_KEY"):
         print("\nWARNING: OPENROUTER_API_KEY not set")
         print("Running offline security tests only...\n")
-        test_security_module_offline()
+        run_security_module_checks()
         return
 
     # Run offline security tests first
     print("\n--- Phase 1: Offline Security Tests ---")
-    security_passed = test_security_module_offline()
+    security_passed = run_security_module_checks()
 
     if not security_passed:
         print("\nWARNING: Some security tests failed!")
