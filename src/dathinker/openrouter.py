@@ -13,6 +13,8 @@ import logging
 from typing import AsyncIterator
 from pydantic import BaseModel
 
+from .security import clean_text
+
 
 # Configure logging - NEVER log headers or API keys
 logger = logging.getLogger(__name__)
@@ -89,6 +91,15 @@ class OpenRouterClient:
         """
         return httpx.AsyncClient(timeout=90.0)
 
+    @staticmethod
+    def _prepare(messages: list[Message]) -> list[dict]:
+        """Clean every outgoing message.
+
+        Done here, not per caller, so history, session goals, router prompts
+        and other agents' replies cannot bypass it.
+        """
+        return [{"role": m.role, "content": clean_text(m.content)} for m in messages]
+
     async def chat(
         self,
         messages: list[Message],
@@ -102,7 +113,7 @@ class OpenRouterClient:
 
         payload = {
             "model": model_id,
-            "messages": [m.model_dump() for m in messages],
+            "messages": self._prepare(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
@@ -132,7 +143,8 @@ class OpenRouterClient:
                     response.raise_for_status()
                     data = response.json()
 
-                    return data["choices"][0]["message"]["content"]
+                    # Some providers send null content for an empty reply.
+                    return clean_text(data["choices"][0]["message"]["content"] or "")
 
             except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ProxyError) as e:
                 last_error = e
@@ -156,7 +168,7 @@ class OpenRouterClient:
 
         payload = {
             "model": model_id,
-            "messages": [m.model_dump() for m in messages],
+            "messages": self._prepare(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": True,

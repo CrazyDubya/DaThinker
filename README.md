@@ -175,7 +175,7 @@ DaThinker/
 │   ├── orchestrator.py    # Multi-agent orchestration + session controls
 │   ├── router.py          # Pluggable routing system (v0.2)
 │   ├── cli.py             # Interactive CLI
-│   ├── security.py        # Prompt injection protection
+│   ├── security.py        # Text cleaning, attack warnings, question check
 │   └── agents/
 │       ├── __init__.py
 │       ├── base.py        # Base agent class + structured output
