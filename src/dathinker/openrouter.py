@@ -7,6 +7,7 @@ Security notes:
 """
 
 import asyncio
+import json
 import os
 import httpx
 import logging
@@ -24,6 +25,20 @@ class Message(BaseModel):
     """A chat message."""
     role: str  # "system", "user", or "assistant"
     content: str
+
+
+def extract_json(reply: str) -> dict:
+    """Read the JSON object in a model's reply, ignoring any text around it."""
+    start = reply.find("{")
+    if start < 0:
+        raise ValueError("no JSON object in reply")
+    return json.JSONDecoder().raw_decode(reply, start)[0]
+
+
+def _error_message(status: int, data) -> str:
+    error = data.get("error") if isinstance(data, dict) else None
+    detail = error.get("message") if isinstance(error, dict) else error
+    return f"HTTP {status}" + (f", {detail}" if detail else "")
 
 
 class OpenRouterClient:
@@ -48,7 +63,8 @@ class OpenRouterClient:
     }
 
     MAX_RETRIES = 4
-    RETRY_DELAYS = [2, 4, 8, 16]  # Exponential backoff
+    RETRY_DELAYS = [2, 4, 8]  # Seconds between attempts
+    RETRY_STATUSES = {408, 429, 500, 502, 503, 504}
 
     def __init__(self, api_key: str | None = None):
         # Try to load from config first, then environment
@@ -118,8 +134,10 @@ class OpenRouterClient:
             "max_tokens": max_tokens,
         }
 
-        last_error = None
+        error = ""
         for attempt in range(self.MAX_RETRIES):
+            if attempt:
+                await asyncio.sleep(self.RETRY_DELAYS[attempt - 1])
             try:
                 async with self._create_client() as client:
                     response = await client.post(
@@ -127,33 +145,24 @@ class OpenRouterClient:
                         headers=self.headers,
                         json=payload,
                     )
+            except httpx.TransportError as e:  # timeouts, dropped connections, proxies
+                error = f"{type(e).__name__}: {e}"
+                continue
 
-                    # Handle rate limiting and service unavailable
-                    if response.status_code in (429, 503):
-                        try:
-                            data = response.json()
-                            error_msg = data.get("error", {}).get("message", f"HTTP {response.status_code}")
-                        except Exception:
-                            error_msg = f"HTTP {response.status_code}"
-                        if attempt < self.MAX_RETRIES - 1:
-                            await asyncio.sleep(self.RETRY_DELAYS[attempt])
-                            continue
-                        raise RuntimeError(f"Service error after {self.MAX_RETRIES} attempts: {error_msg}")
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            if response.is_success and isinstance(data, dict) and data.get("choices"):
+                # Some providers send null content for an empty reply.
+                return clean_text(data["choices"][0]["message"]["content"] or "")
 
-                    response.raise_for_status()
-                    data = response.json()
+            # OpenRouter also reports provider failures as HTTP 200 with an error body.
+            error = _error_message(response.status_code, data)
+            if not response.is_success and response.status_code not in self.RETRY_STATUSES:
+                raise RuntimeError(f"OpenRouter request failed: {error}")
 
-                    # Some providers send null content for an empty reply.
-                    return clean_text(data["choices"][0]["message"]["content"] or "")
-
-            except (httpx.ConnectError, httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ProxyError) as e:
-                last_error = e
-                if attempt < self.MAX_RETRIES - 1:
-                    await asyncio.sleep(self.RETRY_DELAYS[attempt])
-                    continue
-                raise RuntimeError(f"Connection failed after {self.MAX_RETRIES} attempts: {e}")
-
-        raise last_error or RuntimeError("Unknown error")
+        raise RuntimeError(f"OpenRouter failed after {self.MAX_RETRIES} attempts: {error}")
 
     async def chat_stream(
         self,
@@ -188,7 +197,6 @@ class OpenRouterClient:
                         if data == "[DONE]":
                             break
                         try:
-                            import json
                             chunk = json.loads(data)
                             if delta := chunk["choices"][0].get("delta", {}).get("content"):
                                 yield delta

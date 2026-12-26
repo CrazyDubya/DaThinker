@@ -95,6 +95,8 @@ FALLBACK_QUESTION = (
 )
 # A question-free reply shorter than this is treated as a bare answer.
 BARE_ANSWER_CHARS = 200
+# Oldest messages are dropped so long sessions don't grow without limit.
+MAX_HISTORY_MESSAGES = 20
 
 
 class BaseAgent(ABC):
@@ -116,6 +118,7 @@ class BaseAgent(ABC):
         self.model = model
         self.temperature = temperature
         self.conversation_history: list[Message] = []
+        self.topic = ""
 
     @property
     @abstractmethod
@@ -143,6 +146,15 @@ class BaseAgent(ABC):
     def reset(self) -> None:
         """Reset conversation history."""
         self.conversation_history = []
+        self.topic = ""
+
+    def remember(self, user_input: str, reply: str) -> None:
+        """Add a turn to what this agent recalls, whether or not it spoke in it."""
+        self.conversation_history += [
+            Message(role="user", content=user_input),
+            Message(role="assistant", content=reply),
+        ]
+        del self.conversation_history[:-MAX_HISTORY_MESSAGES]
 
     async def think(
         self,
@@ -162,6 +174,9 @@ class BaseAgent(ABC):
         """
         messages = [Message(role="system", content=self.secure_system_prompt)]
 
+        if self.topic:
+            messages.append(Message(role="system", content=f"Topic the user chose: {self.topic}"))
+
         # Add context if provided (as system context, not user message)
         if context:
             messages.append(Message(
@@ -169,21 +184,19 @@ class BaseAgent(ABC):
                 content=f"Session Context:\n{context}"
             ))
 
-        # Add other agents' perspectives as assistant messages to prevent confusion
-        if other_agents_input:
-            for r in other_agents_input:
-                # Each agent's prior response goes as assistant, avoiding user role confusion
-                messages.append(Message(
-                    role="assistant",
-                    content=f"[Previous analysis by {r.agent_name}]:\n{r.content}"
-                ))
-                messages.append(Message(
-                    role="user",
-                    content="Please provide your perspective on the user's original question, building on but not repeating the above analysis."
-                ))
-
-        # Add conversation history
         messages.extend(self.conversation_history)
+
+        # Other agents may already have answered this same message. That goes
+        # after the history, which is older, and before the message itself.
+        if other_agents_input:
+            replies = "\n\n".join(f"{r.agent_name}:\n{r.content}" for r in other_agents_input)
+            messages.append(Message(
+                role="system",
+                content=(
+                    "Other thinking partners have already replied to the user's next message. "
+                    f"Add your own perspective without repeating theirs.\n\n{replies}"
+                ),
+            ))
 
         # Add current user input
         messages.append(Message(role="user", content=user_input))
@@ -191,8 +204,7 @@ class BaseAgent(ABC):
         # Get response from LLM
         cleaned_response = await self._ask_until_question(messages)
 
-        self.conversation_history.append(Message(role="user", content=user_input))
-        self.conversation_history.append(Message(role="assistant", content=cleaned_response))
+        self.remember(user_input, cleaned_response)
 
         # Parse and return structured response
         response = self._parse_response(cleaned_response)
@@ -245,10 +257,17 @@ class BaseAgent(ABC):
             line_stripped = line.strip()
             line_lower = line_stripped.lower()
 
+            # An unrecognised header ends the section, so its bullets aren't
+            # filed under the previous one.
+            if line.startswith("#") or re.fullmatch(r"\*\*[^*]+\*\*:?", line_stripped):
+                current_section = None
+
             # Detect section headers (various formats).
             # Challenge/counter headers win over generic "consider"/"explore"
             # so "Challenges to consider" is not classified as a question list.
-            if any(c in line_lower for c in ["challenge", "counter", "weak", "assumption"]):
+            if line.startswith("#") and "might explore" in line_lower:
+                current_section = "proposals"
+            elif any(c in line_lower for c in ["challenge", "counter", "weak", "assumption"]):
                 if line.startswith("#") or line.startswith("**") or line.endswith(":"):
                     current_section = "challenges"
             elif any(q in line_lower for q in ["question", "asking", "consider", "explore"]):
@@ -289,10 +308,10 @@ class BaseAgent(ABC):
                         proposals.append(item)
 
             # Extract questions by pattern (sentences ending in ?)
-            if "?" in line_stripped and current_section == "questions":
-                # Extract the question
+            is_list_item = numbered_match or line_stripped.startswith(("- ", "* ", "• "))
+            if "?" in line_stripped and current_section == "questions" and not is_list_item and not line.startswith("#"):
                 q_match = re.search(r'([^.!?]*\?)', line_stripped)
-                if q_match and q_match.group(1) not in questions:
+                if q_match and q_match.group(1).strip() not in questions:
                     questions.append(q_match.group(1).strip())
 
         # Determine primary intent based on role and content
@@ -301,7 +320,7 @@ class BaseAgent(ABC):
         # Replies without a questions section still ask things in their prose.
         if not questions:
             questions = [
-                q.strip(" \t*#->•") for q in re.findall(r"[^.!?？؟\n]+[?？؟]", content)
+                q.strip(" \t*#->•") for q in re.findall(r"[^.!?？؟\n]+[?？؟]", re.sub(r"(?m)^#.*$", "", content))
             ]
 
         # Extract targeted elements (assumptions, claims, definitions being acted upon)

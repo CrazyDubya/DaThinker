@@ -38,11 +38,7 @@ class AgentScore:
     score: float  # 0.0 to 1.0
     reasons: list[str] = field(default_factory=list)
     matched_patterns: list[str] = field(default_factory=list)
-
-    @property
-    def selected(self) -> bool:
-        """Whether this agent was selected (score >= threshold)."""
-        return self.score >= 0.5
+    selected: bool = False  # Whether this agent will respond
 
 
 @dataclass
@@ -375,7 +371,7 @@ class RouterV0Heuristic(BaseRouter):
 
         # Periodic synthesis after N turns
         if turn_count > 0 and turn_count % 5 == 0:
-            synthesizer_score += 0.4
+            synthesizer_score += 0.5  # Enough to be selected on its own
             synthesizer_reasons.append(f"Periodic synthesis (turn {turn_count})")
 
         scores["synthesizer"] = AgentScore(
@@ -474,6 +470,9 @@ class RouterV0Heuristic(BaseRouter):
         # Limit to 3 agents max
         selected = selected[:3]
 
+        for name in selected:
+            scores[name].selected = True
+
         # Calculate confidence
         selected_scores = [scores[name].score for name in selected]
         confidence = sum(selected_scores) / len(selected_scores) if selected_scores else 0.5
@@ -532,6 +531,21 @@ def normalize_agent_names(names) -> list[str]:
     return known[:MAX_AGENTS]
 
 
+def parse_scores(scores) -> dict[str, float]:
+    """Read model-supplied scores, dropping any that aren't from 0 to 1.
+
+    Scores are only shown to the user, so a bad one must not discard the choice.
+    """
+    if not isinstance(scores, dict):
+        return {}
+    parsed = {}
+    for name, score in scores.items():
+        agent = AGENT_ALIASES.get(str(name).strip().lower())
+        if agent and isinstance(score, (int, float)) and 0 <= score <= 1:
+            parsed[agent] = float(score)
+    return parsed
+
+
 class RouterV1LLM(BaseRouter):
     """
     LLM-based router using fast model for intelligent decisions.
@@ -555,7 +569,7 @@ class RouterV1LLM(BaseRouter):
         turn_count: int = 0,
     ) -> RoutingTrace:
         """Route using LLM analysis."""
-        from .openrouter import Message
+        from .openrouter import Message, extract_json
 
         selection_prompt = f"""You are a routing system for a multi-agent thinking assistant.
 Given the user's input, select 2-3 agents that should respond, in optimal order.
@@ -589,26 +603,13 @@ Respond with ONLY a JSON object (no markdown, no explanation):
         try:
             response = await self.client.chat(messages, model="fast", temperature=0.3)
 
-            # Parse JSON response
-            import json
-            # Clean response - remove markdown code blocks if present
-            cleaned = response.strip()
-            if cleaned.startswith("```"):
-                cleaned = cleaned.split("```")[1]
-                if cleaned.startswith("json"):
-                    cleaned = cleaned[4:]
-            cleaned = cleaned.strip()
-
-            result = json.loads(cleaned)
+            result = extract_json(response)
 
             agents = normalize_agent_names(result.get("agents"))
             if not agents:
                 raise ValueError("router model returned no known agents")
-            score_dict = {
-                AGENT_ALIASES.get(str(name).strip().lower(), name): float(score)
-                for name, score in (result.get("scores") or {}).items()
-            }
-            reasoning = result.get("reasoning", "LLM selection")
+            score_dict = parse_scores(result.get("scores"))
+            reasoning = str(result.get("reasoning") or "LLM selection")
 
             # Build agent scores
             agent_scores = []
@@ -627,9 +628,10 @@ Respond with ONLY a JSON object (no markdown, no explanation):
                     role=role,
                     score=score,
                     reasons=["LLM analysis"] if name in agents else [],
+                    selected=name in agents,
                 ))
 
-            confidence = sum(score_dict.get(a, 0.5) for a in agents) / len(agents) if agents else 0.5
+            confidence = sum(score_dict.get(a, 0.5) for a in agents) / len(agents)
 
             return RoutingTrace(
                 router_type=self.router_type,
@@ -651,7 +653,7 @@ Respond with ONLY a JSON object (no markdown, no explanation):
                 router_type=self.router_type,
                 input_summary=user_input[:100],
                 agent_scores=[
-                    AgentScore("Socrates", AgentRole.SOCRATIC, 0.5, ["Fallback due to error"])
+                    AgentScore("Socrates", AgentRole.SOCRATIC, 0.5, ["Fallback due to error"], selected=True)
                 ],
                 selected_agents=["socratic"],
                 selection_order=["socratic"],
@@ -728,19 +730,21 @@ class RouterV2Hybrid(BaseRouter):
                     llm_override=False,
                 )
 
-            # Use LLM result if it has higher confidence
-            if llm_trace.confidence > heuristic_trace.confidence:
-                return RoutingTrace(
-                    router_type=self.router_type,
-                    input_summary=llm_trace.input_summary,
-                    agent_scores=llm_trace.agent_scores,
-                    selected_agents=llm_trace.selected_agents,
-                    selection_order=llm_trace.selection_order,
-                    confidence=llm_trace.confidence,
-                    reasoning=f"LLM override: {llm_trace.reasoning}",
-                    fallback_used=False,
-                    llm_override=True,
-                )
+            # The heuristic was unsure, so the LLM decides. Their confidence
+            # numbers are not comparable: one is a pattern score, the other
+            # is the model rating itself.
+            override = llm_trace.selection_order != heuristic_trace.selection_order
+            return RoutingTrace(
+                router_type=self.router_type,
+                input_summary=llm_trace.input_summary,
+                agent_scores=llm_trace.agent_scores,
+                selected_agents=llm_trace.selected_agents,
+                selection_order=llm_trace.selection_order,
+                confidence=llm_trace.confidence,
+                reasoning=f"{'LLM override' if override else 'LLM agreed'}: {llm_trace.reasoning}",
+                fallback_used=False,
+                llm_override=override,
+            )
 
         # Otherwise use heuristic
         return RoutingTrace(

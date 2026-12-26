@@ -35,12 +35,14 @@ DaThinker employs five specialized thinking agents:
 
 The other agents see your latest position from then on. `/positions` shows every check from the session.
 
+Finished checks are also saved, so `/history` can show how your views moved over weeks or months. `/history work` shows only those that mention "work". They are kept as plain text in `~/.local/share/dathinker/positions.jsonl` (or under `$XDG_DATA_HOME`), readable only by your user account, and `/history` never sends them anywhere. Delete the file to erase them, or set `save_positions = false` to stop saving.
+
 ### Pluggable Routing (v0.2)
 
 Adaptive mode now uses explainable routing with three strategies:
-- **Heuristic** (`/router heuristic`): Fast, deterministic, rule-based selection
+- **Heuristic** (`/router heuristic`): Fast, deterministic, rule-based selection (default)
 - **LLM** (`/router llm`): AI-powered selection with explanations
-- **Hybrid** (`/router hybrid`): Heuristic first, LLM for tie-breaks (default)
+- **Hybrid** (`/router hybrid`): Heuristic first, LLM when the heuristic is unsure
 
 Each routing decision produces a trace showing which agents were considered and why.
 
@@ -57,7 +59,7 @@ pip install -e .
 
 ### Configuration
 
-Set your OpenRouter API key using one of these methods (in order of precedence):
+Set your OpenRouter API key using one of these methods. If several are set, the later one in this list wins:
 
 1. **Config file** (recommended - avoids shell history):
    ```bash
@@ -77,6 +79,15 @@ Set your OpenRouter API key using one of these methods (in order of precedence):
    client = OpenRouterClient(api_key="sk-or-v1-your-key-here")
    ```
 
+The config file can also set these (shown with their defaults):
+
+```toml
+default_router = "heuristic"   # heuristic, llm, hybrid (or DATHINKER_ROUTER)
+default_model = "balanced"     # fast, balanced, reasoning, or any OpenRouter model ID (or DATHINKER_MODEL)
+show_routing_traces = true
+save_positions = true          # keep /commit results on this computer
+```
+
 ## Usage
 
 ### Interactive CLI
@@ -93,17 +104,19 @@ dathinker
 - `/mode <mode>` - Change thinking mode (single, parallel, adaptive)
 - `/agent <name>` - Talk to a specific agent
 - `/router <type>` - Change routing strategy (heuristic, llm, hybrid)
-- `/routing` - Show last routing decision trace
+- `/trace` - Show last routing decision trace
+- `/traces` - Turn the routing line on or off
 
 **Think First:**
 - `/commit [view]` - State your view and confidence, face one question, then revise
 - `/positions` - Show how your positions have moved this session
+- `/history [text]` - Look back at saved positions, optionally only those mentioning some text
 
 **Session Control (v0.2):**
 - `/pin <statement>` - Mark a statement as working assumption
 - `/assumptions` - Show all pinned assumptions with status
-- `/goal <goal>` - Set a session goal (e.g., `/goal 1: Decide on tech stack`)
-- `/goals` - Show session goals
+- `/assume <id> <status>` - Update one (open, confirmed, contested, resolved)
+- `/goal [goal]` - Set the session goal, or show it (e.g., `/goal Decide on tech stack`)
 - `/constraint <rule>` - Add a constraint agents must respect
 - `/constraints` - Show constraints
 
@@ -216,8 +229,8 @@ DaThinker/
 
 - **API keys**: Never printed or logged. Use config file to avoid shell history leaks.
 - **Config files**: Store at `~/.config/dathinker/config.toml` with `chmod 600` permissions.
-- **Prompt injection**: Comprehensive protection against manipulation attempts.
-- **No secrets in output**: The client repr/str methods mask sensitive data.
+- **Prompt injection**: Hidden characters and chat-template tokens are removed, and replies without a question are rejected. This makes manipulation harder, not impossible.
+- **Saved positions**: `/commit` results are stored unencrypted on your computer. See [above](#commit-to-a-position-first).
 
 ## Roadmap
 
