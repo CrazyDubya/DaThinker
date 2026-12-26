@@ -15,6 +15,7 @@ from .agents import (
     SynthesizerAgent,
     PerspectiveExpanderAgent,
 )
+from .position import Position, PositionCheck, ask_about
 from .router import (
     BaseRouter,
     RouterType,
@@ -116,6 +117,7 @@ class ThinkingSession:
     # Richer session surfaces (multi-goal, string-id pins) alongside the v0.2 fields above.
     pins: list[PinnedStatement] = field(default_factory=list)
     goals: list[Goal] = field(default_factory=list)
+    position_checks: list[PositionCheck] = field(default_factory=list)
     _pin_counter: int = 0
     _goal_counter: int = 0
 
@@ -204,6 +206,12 @@ class ThinkingOrchestrator:
                 if open_assumptions:
                     assumptions_text = "\n".join(f"- {a.content}" for a in open_assumptions)
                     full_context = f"WORKING ASSUMPTIONS:\n{assumptions_text}\n{full_context}"
+            if self.active_session.position_checks:
+                position = self.active_session.position_checks[-1].after
+                full_context = (
+                    f"USER'S CURRENT POSITION ({position.confidence}% confident): {position.view}\n"
+                    f"Their reason: {position.reason or '(none given)'}\n{full_context}"
+                )
 
         return full_context if full_context else None
 
@@ -594,6 +602,18 @@ Session history:
             return [c for c in self.active_session.constraints if c.category == category_filter]
         return self.active_session.constraints
 
+    async def ask_about_position(self, position: Position) -> tuple[str, bool]:
+        """Get one question testing a position; see position.ask_about."""
+        if not self.active_session:
+            raise ValueError("No active session")
+        return await ask_about(self.client, self.active_session.topic, position)
+
+    def record_position_check(self, check: PositionCheck) -> None:
+        """Keep a finished check. Agents see the revised position from then on."""
+        if not self.active_session:
+            raise ValueError("No active session")
+        self.active_session.position_checks.append(check)
+
     def get_session_summary(self) -> dict:
         """Get a summary of the current session."""
         if not self.active_session:
@@ -615,6 +635,7 @@ Session history:
                 "contested": len([a for a in self.active_session.assumptions if a.status == "contested"]),
             },
             "constraints": len(self.active_session.constraints),
+            "position_checks": len(self.active_session.position_checks),
             "pins": len(self.active_session.pins),
             "goals": len([g for g in self.active_session.goals if g.active]),
             "routing_decisions": len(self.active_session.routing_traces),

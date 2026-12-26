@@ -24,6 +24,17 @@ DaThinker employs five specialized thinking agents:
 - **Parallel**: All agents respond simultaneously
 - **Adaptive**: The system intelligently selects which agents should respond based on your input
 
+### Commit to a Position First
+
+`/commit` has you do the thinking before any model speaks:
+
+1. State your view, your main reason, and your confidence from 0 to 100.
+2. Get one question about it. Replies containing anything more than a single question are rejected.
+3. Answer it, then restate your view, reason and confidence.
+4. See what changed. Keeping your position is as valid as changing it.
+
+The other agents see your latest position from then on. `/positions` shows every check from the session.
+
 ### Pluggable Routing (v0.2)
 
 Adaptive mode now uses explainable routing with three strategies:
@@ -83,6 +94,10 @@ dathinker
 - `/agent <name>` - Talk to a specific agent
 - `/router <type>` - Change routing strategy (heuristic, llm, hybrid)
 - `/routing` - Show last routing decision trace
+
+**Think First:**
+- `/commit [view]` - State your view and confidence, face one question, then revise
+- `/positions` - Show how your positions have moved this session
 
 **Session Control (v0.2):**
 - `/pin <statement>` - Mark a statement as working assumption
@@ -163,7 +178,7 @@ DaThinker uses cost-effective models via OpenRouter:
 
 - **Fast**: `meta-llama/llama-3.1-8b-instruct` - For quick meta-decisions
 - **Balanced**: `meta-llama/llama-3.1-8b-instruct` - Default for agents (~$0.07/M tokens)
-- **Reasoning**: `openai/gpt-4o-mini` - For complex reasoning (~$0.15-0.60/M tokens)
+- **Reasoning**: `openai/gpt-4o-mini` - For the `/commit` question (~$0.15-0.60/M tokens)
 
 ## Project Structure
 
@@ -174,6 +189,7 @@ DaThinker/
 │   ├── openrouter.py      # OpenRouter API client
 │   ├── orchestrator.py    # Multi-agent orchestration + session controls
 │   ├── router.py          # Pluggable routing system (v0.2)
+│   ├── position.py        # Commit-to-a-position flow
 │   ├── cli.py             # Interactive CLI
 │   ├── security.py        # Text cleaning, attack warnings, question check
 │   └── agents/
@@ -188,6 +204,7 @@ DaThinker/
 │   ├── test_harness.py            # Basic functionality tests
 │   ├── test_routing.py            # Routing system tests
 │   ├── test_agent_constraints.py  # Agent behavior tests
+│   ├── test_position.py           # Commit-to-a-position tests
 │   ├── test_session_controls.py   # Session control tests
 │   └── test_adaptive_scenarios.py # Comprehensive scenarios
 ├── pyproject.toml

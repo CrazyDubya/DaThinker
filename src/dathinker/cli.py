@@ -4,6 +4,7 @@ import asyncio
 import sys
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Prompt
 from rich.table import Table
@@ -12,6 +13,7 @@ from rich.theme import Theme
 from .openrouter import OpenRouterClient
 from .orchestrator import ThinkingOrchestrator, ThinkingMode
 from .agents import AgentResponse
+from .position import Position, PositionCheck, parse_confidence
 from .router import RouterType, RoutingTrace
 
 # Custom theme for different agents
@@ -60,6 +62,10 @@ This tool won't give you answers. Instead, it will:
 - `/reset` - Start a new session
 - `/help` - Show this help
 - `/quit` - Exit
+
+**Think First:**
+- `/commit [view]` - State your view and confidence, face one question, then revise
+- `/positions` - Show how your positions have moved this session
 
 **Session Control (v0.2):**
 - `/pin <statement>` - Mark as working assumption
@@ -225,6 +231,79 @@ def print_constraints_table(constraints: list):
     console.print(table)
 
 
+def print_position_check(check: PositionCheck):
+    """Show a position before and after, without judging whether it moved."""
+    def compare(label: str, before: str, after: str, changed: bool) -> str:
+        if not changed:
+            return f"[bold]{label}:[/bold] {escape(after or '(none given)')} [dim](unchanged)[/dim]"
+        return (
+            f"[bold]{label} before:[/bold] {escape(before or '(none given)')}\n"
+            f"[bold]{label} now:[/bold] {escape(after or '(none given)')}"
+        )
+
+    before, after = check.before, check.after
+    change = f"{check.confidence_change:+d} points" if check.confidence_change else "unchanged"
+    console.print(Panel(
+        "\n".join([
+            compare("View", before.view, after.view, check.view_changed),
+            compare("Reason", before.reason, after.reason, check.reason_changed),
+            f"[bold]Confidence:[/bold] {before.confidence}% → {after.confidence}% [dim]({change})[/dim]",
+            "",
+            f"[bold]Question:[/bold] {escape(check.question)}",
+            f"[bold]Your answer:[/bold] {escape(check.answer)}",
+        ]),
+        title="What changed",
+        border_style="blue",
+    ))
+
+
+def ask_text(label: str, keep: str | None = None) -> str:
+    """Prompt until something is typed. With keep, Enter returns that instead."""
+    while True:
+        text = Prompt.ask(f"[user]{label}[/]", console=console, default="", show_default=False).strip()
+        if text:
+            return text
+        if keep is not None:
+            return keep
+
+
+def ask_confidence(label: str) -> int:
+    """Prompt until the answer is a whole number from 0 to 100."""
+    while True:
+        confidence = parse_confidence(ask_text(label))
+        if confidence is not None:
+            return confidence
+        console.print("[dim]Enter a whole number from 0 to 100.[/dim]")
+
+
+async def run_position_check(orchestrator: ThinkingOrchestrator, view: str | None = None) -> None:
+    """Commit to a position, answer one question about it, then revise."""
+    before = Position(
+        view=view or ask_text("Your view, in a sentence"),
+        reason=ask_text("Your main reason (Enter to skip)", keep=""),
+        confidence=ask_confidence("How confident are you? (0-100)"),
+    )
+
+    console.print("\n[dim]Finding one question...[/dim]")
+    question, tailored = await orchestrator.ask_about_position(before)
+    console.print(Panel(escape(question), title="One question", border_style="cyan"))
+    if not tailored:
+        console.print("[dim](A standard question: the model did not give a usable one.)[/dim]")
+
+    answer = ask_text("Your answer")
+    console.print("\n[info]Now restate your position. Keeping it is as valid as changing it.[/info]")
+    after = Position(
+        view=ask_text("Your view now (Enter to keep it)", keep=before.view),
+        reason=ask_text("Your main reason now (Enter to keep it)", keep=before.reason),
+        # Asked fresh, with no default, so the number is a new judgement.
+        confidence=ask_confidence("How confident are you now? (0-100)"),
+    )
+
+    check = PositionCheck(before, question, answer, after)
+    orchestrator.record_position_check(check)
+    print_position_check(check)
+
+
 async def run_interactive_session():
     """Run an interactive thinking session."""
     print_welcome()
@@ -338,6 +417,15 @@ async def run_interactive_session():
                         session = orchestrator.start_session(topic, current_mode)
                         last_routing_trace = None
                         console.print(f"[info]Started new session on: {topic}[/info]")
+
+                elif cmd == "commit":
+                    await run_position_check(orchestrator, arg)
+
+                elif cmd == "positions":
+                    if not session.position_checks:
+                        console.print("[dim]No positions yet. Use /commit to state one.[/dim]")
+                    for check in session.position_checks:
+                        print_position_check(check)
 
                 # v0.2 Session Control Commands
                 elif cmd == "pin":
@@ -470,6 +558,9 @@ async def run_interactive_session():
 
         except KeyboardInterrupt:
             console.print("\n\n[info]Interrupted. Type /quit to exit.[/info]")
+
+        except EOFError:  # Input closed: every later prompt would fail too.
+            break
 
         except Exception as e:
             console.print(f"[red]Error: {e}[/red]")

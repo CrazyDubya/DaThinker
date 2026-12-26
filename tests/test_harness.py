@@ -16,6 +16,7 @@ from dathinker.agents import (
 )
 from dathinker.openrouter import Message, OpenRouterClient
 from dathinker.orchestrator import ThinkingMode, ThinkingOrchestrator
+from dathinker.position import Position, ask_about
 from dathinker.router import RouterType
 
 pytestmark = [
@@ -68,3 +69,9 @@ async def test_synthesis_and_next_step():
     assert "raw_response" not in synthesis, synthesis["tldr"]
     assert synthesis["tldr"]
     assert (await orchestrator.get_smallest_uncertainty_reducer()).strip()
+
+
+async def test_position_gets_its_own_question():
+    position = Position("I should quit my job to start a bakery", "I love baking", 85)
+    question, tailored = await ask_about(OpenRouterClient(), "Work", position)
+    assert tailored, question
