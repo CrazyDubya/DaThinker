@@ -127,13 +127,13 @@ async def test_unknown_parallel_agent_is_an_error():
 # ===== Synthesis =====
 
 @pytest.mark.parametrize("reply, tldr", [
-    ('{"tldr": ["a"], "map": {"key_claims": "one"}, "next_moves": [{"action": "x", "priority": null}]}', ["a"]),
-    ('Sure:\n```json\n{"tldr": ["a"], "map": null, "next_moves": null}\n```', ["a"]),
+    ('{"tldr": ["a"], "key_claims": "one", "next_moves": [{"action": "x", "priority": null}]}', ["a"]),
+    ('Sure:\n```json\n{"tldr": ["a"], "key_claims": null, "next_moves": null}\n```', ["a"]),
     ("## TL;DR\n- a", ["a"]),
     ("nonsense", ["The model's synthesis could not be read. Try /synthesize again."]),
 ])
 async def test_every_synthesis_reply_is_one_type_the_cli_can_print(monkeypatch, reply, tldr):
-    orchestrator, _ = make_session("Why?", reply)
+    orchestrator, _ = make_session("Why?", reply, reply)
     await orchestrator.think_with_agent("Hello", "socratic")
     synthesis = await orchestrator.synthesize_session("memo")
     assert isinstance(synthesis, MultiLevelSynthesis)
@@ -142,8 +142,24 @@ async def test_every_synthesis_reply_is_one_type_the_cli_can_print(monkeypatch, 
     cli.print_synthesis(synthesis)
 
 
+async def test_agents_points_cannot_be_credited_to_the_user():
+    orchestrator, client = make_session(
+        "You assume your pension survives. Does it?",
+        '{"tldr": ["t"], "key_claims": ["c"], "evidence": ["e"], "assumptions": ["a"], "open_questions": ["leak"]}',
+        '{"open_questions": ["q"], "conflicts": ["x"], "next_moves": ["n"], "key_claims": ["leak"]}',
+    )
+    await orchestrator.think_with_agent("I want to leave nursing", "socratic")
+    synthesis = await orchestrator.synthesize_session()
+
+    mirror, review = ["\n".join(m.content for m in c.kwargs["messages"]) for c in client.chat.await_args_list[1:]]
+    assert "leave nursing" in mirror and "pension" not in mirror
+    assert "leave nursing" in review and "pension" in review
+    assert (synthesis.key_claims, synthesis.evidence, synthesis.assumptions) == (["c"], ["e"], ["a"])
+    assert (synthesis.open_questions, synthesis.conflicts, synthesis.next_moves) == (["q"], ["x"], ["n"])
+
+
 async def test_synthesis_reports_an_outage():
-    orchestrator, _ = make_session("Why?", RuntimeError("down"))
+    orchestrator, _ = make_session("Why?", RuntimeError("down"), RuntimeError("down"))
     await orchestrator.think_with_agent("Hello", "socratic")
     with pytest.raises(RuntimeError, match="down"):
         await orchestrator.synthesize_session()
