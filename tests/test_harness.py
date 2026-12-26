@@ -66,8 +66,7 @@ async def test_synthesis_and_next_step():
     orchestrator.start_session("Personal growth", ThinkingMode.SINGLE)
     await orchestrator.think_with_agent("I procrastinate because I fear failure.", "socratic")
     synthesis = await orchestrator.synthesize_session()
-    assert "raw_response" not in synthesis, synthesis["tldr"]
-    assert synthesis["tldr"]
+    assert synthesis.tldr and "could not be read" not in synthesis.tldr[0], synthesis.raw_text
     assert (await orchestrator.get_smallest_uncertainty_reducer()).strip()
 
 

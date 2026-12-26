@@ -196,31 +196,31 @@ class TestContextBuilding:
         """Built context should include goals."""
         orchestrator.add_goal("Find the best solution")
 
-        context = orchestrator._build_context_for_agents()
-        assert "SESSION GOALS" in context
+        context = orchestrator._build_thinking_context()
+        assert "GOAL" in context
         assert "Find the best solution" in context
 
     def test_context_includes_constraints(self, orchestrator):
         """Built context should include constraints."""
         orchestrator.add_constraint("No cloud services")
 
-        context = orchestrator._build_context_for_agents()
+        context = orchestrator._build_thinking_context()
         assert "CONSTRAINTS" in context
         assert "No cloud services" in context
-        assert "[HARD]" in context
+        assert "[SOFT]" not in context
 
     def test_context_includes_soft_constraint_marker(self, orchestrator):
         """Soft constraints should be marked."""
         orchestrator.add_constraint("Prefer Python", hard=False)
 
-        context = orchestrator._build_context_for_agents()
+        context = orchestrator._build_thinking_context()
         assert "[SOFT]" in context
 
     def test_context_includes_assumptions(self, orchestrator):
         """Built context should include pinned assumptions."""
         orchestrator.pin("Budget is fixed")
 
-        context = orchestrator._build_context_for_agents()
+        context = orchestrator._build_thinking_context()
         assert "WORKING ASSUMPTIONS" in context
         assert "Budget is fixed" in context
 

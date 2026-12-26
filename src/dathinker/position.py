@@ -4,9 +4,13 @@ The person does the thinking at every step. The model's only part is one
 question, and the comparison at the end is computed here, not written by it.
 """
 
+import json
 import logging
+import os
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
 
 from .openrouter import Message, OpenRouterClient
 
@@ -95,7 +99,9 @@ def single_question(reply: str) -> str | None:
 
     Rejecting any extra sentence keeps out answers with a question attached.
     """
-    text = reply.strip().strip("\"'“”*").strip()
+    text = reply.strip()
+    if wrapped := re.fullmatch(r"(\"|'|“|\*\*)(.+?)(\"|'|”|\*\*)", text):
+        text = wrapped[2].strip()
     if not text or len(text) > MAX_QUESTION_CHARS or "\n" in text:
         return None
     if text[-1] not in "?？؟":
@@ -134,3 +140,63 @@ async def ask_about(client: OpenRouterClient, topic: str, position: Position) ->
     except Exception as e:
         logger.warning("Position question failed, using the standard one: %s", type(e).__name__)
     return STANDARD_QUESTION, False
+
+
+@dataclass(frozen=True)
+class SavedCheck:
+    """A finished check read back from disk."""
+    when: datetime
+    topic: str
+    check: PositionCheck
+
+
+def positions_file() -> Path:
+    """Where finished checks are kept, following the XDG spec."""
+    data_home = os.environ.get("XDG_DATA_HOME")
+    base = Path(data_home) if data_home else Path.home() / ".local" / "share"
+    return base / "dathinker" / "positions.jsonl"
+
+
+def save_check(topic: str, check: PositionCheck) -> Path:
+    """Append a finished check to the positions file, readable only by its owner."""
+    path = positions_file()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    line = json.dumps({
+        "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "topic": topic,
+        **asdict(check),
+    })
+    with open(os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600), "ab+") as f:
+        # If an earlier write was cut short, don't join this line onto it.
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                line = "\n" + line
+        f.write(line.encode() + b"\n")
+    return path
+
+
+def load_checks() -> tuple[list[SavedCheck], int]:
+    """Read saved checks, oldest first, and count any lines that can't be read."""
+    path = positions_file()
+    if not path.exists():
+        return [], 0
+    checks, unreadable = [], 0
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+            checks.append(SavedCheck(
+                when=datetime.fromisoformat(entry["when"]),
+                topic=entry["topic"],
+                check=PositionCheck(
+                    before=Position(**entry["before"]),
+                    question=entry["question"],
+                    answer=entry["answer"],
+                    after=Position(**entry["after"]),
+                ),
+            ))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            unreadable += 1
+    return checks, unreadable

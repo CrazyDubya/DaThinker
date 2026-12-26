@@ -18,8 +18,6 @@ from pathlib import Path
 from typing import Optional
 import logging
 
-# Configure logging to never expose sensitive data
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
@@ -28,23 +26,17 @@ class DaThinkerConfig:
     """Configuration for DaThinker."""
 
     # API Configuration
-    openrouter_api_key: Optional[str] = None
+    openrouter_api_key: Optional[str] = field(default=None, repr=False)
 
     # Model Configuration
     default_model: str = "balanced"
-    fast_model: str = "meta-llama/llama-3.1-8b-instruct"
-    balanced_model: str = "meta-llama/llama-3.1-8b-instruct"
-    reasoning_model: str = "openai/gpt-4o-mini"
 
     # Router Configuration
     default_router: str = "heuristic"  # heuristic, llm, hybrid
 
     # Session Configuration
     show_routing_traces: bool = True
-    max_agents_per_turn: int = 3
-
-    # Security
-    redact_api_key_in_logs: bool = True
+    save_positions: bool = True  # Keep /commit results on this computer
 
     @property
     def api_key_set(self) -> bool:
@@ -127,6 +119,8 @@ def load_config() -> DaThinkerConfig:
             config.default_router = file_config["default_router"]
         if "show_routing_traces" in file_config:
             config.show_routing_traces = str(file_config["show_routing_traces"]).lower() == "true"
+        if "save_positions" in file_config:
+            config.save_positions = str(file_config["save_positions"]).lower() == "true"
 
     # Environment variables override config file
     env_key = os.environ.get("OPENROUTER_API_KEY")
@@ -167,6 +161,9 @@ default_router = "heuristic"
 
 # Show routing traces in adaptive mode
 show_routing_traces = true
+
+# Save /commit results to ~/.local/share/dathinker/positions.jsonl
+save_positions = true
 
 # [api]
 # Alternative nested format for API keys

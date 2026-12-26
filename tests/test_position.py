@@ -1,4 +1,5 @@
 import io
+import os
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -11,7 +12,9 @@ from dathinker.position import (
     Position,
     PositionCheck,
     ask_about,
+    load_checks,
     parse_confidence,
+    save_check,
     single_question,
 )
 
@@ -56,6 +59,7 @@ def test_parse_confidence(text, expected):
     (QUESTION, QUESTION),
     (f' "{QUESTION}"\n', QUESTION),
     ("如果你错了，会是什么原因？", "如果你错了，会是什么原因？"),
+    ('"Success" means what to you?', '"Success" means what to you?'),
     ("What would a 2.5% raise change?", "What would a 2.5% raise change?"),
     (f"You should stay. {QUESTION}", None),
     (f"Great point! {QUESTION}", None),
@@ -154,3 +158,65 @@ async def test_commands_in_a_session_that_ends_with_closed_input(monkeypatch, sc
     assert "No positions yet" in shown
     assert shown.count("What changed") == 2
     assert "80% → 80% (unchanged)" in shown
+
+
+# ===== Saved positions =====
+
+CHECK = PositionCheck(BEFORE, QUESTION, "It passes\n\"always\" 🍞", Position("I should wait", "", 60))
+
+
+def test_saved_checks_read_back_in_order():
+    path = save_check("work", CHECK)
+    save_check("home", PositionCheck(BEFORE, QUESTION, "a", BEFORE))
+    saved, unreadable = load_checks()
+    assert [s.topic for s in saved] == ["work", "home"] and unreadable == 0
+    assert saved[0].check == CHECK
+    assert path.stat().st_mode & 0o077 == 0 or os.name == "nt"
+
+
+def test_no_saved_checks():
+    assert load_checks() == ([], 0)
+
+
+def test_damaged_lines_are_skipped_and_counted():
+    path = save_check("work", CHECK)
+    with open(path, "a") as f:
+        f.write('[]\n{"when": 5}\n{"cut sho')  # no newline: an interrupted write
+    save_check("home", CHECK)
+    saved, unreadable = load_checks()
+    assert [s.topic for s in saved] == ["work", "home"]
+    assert unreadable == 3
+
+
+@pytest.mark.parametrize("save, topics", [(True, ["work"]), (False, [])])
+async def test_flow_saves_unless_turned_off(monkeypatch, screen, save, topics):
+    orchestrator = ThinkingOrchestrator(make_client(QUESTION))
+    orchestrator.start_session("work")
+    type_in(monkeypatch, "", "80", "Hm", "", "", "70")
+    await cli.run_position_check(orchestrator, "I should quit", save=save)
+    assert [s.topic for s in load_checks()[0]] == topics
+
+
+async def test_failure_to_save_keeps_the_result(monkeypatch, screen):
+    def fail(*args):
+        raise PermissionError("read-only")
+    monkeypatch.setattr(cli, "save_check", fail)
+    orchestrator = ThinkingOrchestrator(make_client(QUESTION))
+    session = orchestrator.start_session("work")
+    type_in(monkeypatch, "", "80", "Hm", "", "", "70")
+    await cli.run_position_check(orchestrator, "I should quit")
+    assert len(session.position_checks) == 1
+    assert "Could not save" in screen.getvalue()
+
+
+def test_history_filters_and_counts(screen):
+    save_check("work", CHECK)
+    save_check("home", PositionCheck(BEFORE, QUESTION, "a", BEFORE))
+    saved, _ = load_checks()
+    cli.print_history(saved)
+    cli.print_history(saved, "WAIT")
+    cli.print_history(saved, "zebra")
+    shown = screen.getvalue()
+    assert "2 positions: you changed the view in 1, grew more confident in 0 and less confident in 1" in shown
+    assert "1 position: you changed the view in 1" in shown
+    assert "No saved positions mention that" in shown

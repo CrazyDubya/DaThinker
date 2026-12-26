@@ -1,7 +1,9 @@
 """Command-line interface for DaThinker."""
 
 import asyncio
-import sys
+import signal
+from typing import Awaitable, TypeVar
+
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.markup import escape
@@ -10,15 +12,16 @@ from rich.prompt import Prompt
 from rich.table import Table
 from rich.theme import Theme
 
+from .config import load_config
 from .openrouter import OpenRouterClient
-from .orchestrator import ThinkingOrchestrator, ThinkingMode
+from .orchestrator import MultiLevelSynthesis, ThinkingOrchestrator, ThinkingMode
 from .agents import AgentResponse
-from .position import Position, PositionCheck, parse_confidence
+from .position import Position, PositionCheck, SavedCheck, load_checks, parse_confidence, save_check
 from .router import RouterType, RoutingTrace
 
 # Custom theme for different agents
 AGENT_COLORS = {
-    "socratic": "cyan",
+    "socrates": "cyan",
     "advocate": "red",
     "clarifier": "yellow",
     "synthesizer": "green",
@@ -37,6 +40,31 @@ custom_theme = Theme({
 })
 
 console = Console(theme=custom_theme)
+
+T = TypeVar("T")
+_waiting_on: asyncio.Future | None = None
+
+
+async def interruptible(work: Awaitable[T]) -> T:
+    """Wait for something that Ctrl-C can cancel, without ending the session."""
+    global _waiting_on
+    _waiting_on = asyncio.ensure_future(work)
+    try:
+        return await _waiting_on
+    except asyncio.CancelledError:
+        raise KeyboardInterrupt from None
+    finally:
+        _waiting_on = None
+
+
+def _on_sigint(signum, frame):
+    """Cancel the current request, or interrupt the prompt if there isn't one.
+
+    asyncio's own handler cancels the whole session on the first Ctrl-C.
+    """
+    if _waiting_on is None:
+        raise KeyboardInterrupt
+    _waiting_on.get_loop().call_soon_threadsafe(_waiting_on.cancel)
 
 
 def print_welcome():
@@ -58,6 +86,7 @@ This tool won't give you answers. Instead, it will:
 - `/mode <mode>` - Change thinking mode (single, parallel, adaptive)
 - `/agent <name>` - Talk to a specific agent
 - `/synthesize [style]` - Get session synthesis (styles: default, memo, outline, debate, todo)
+- `/nextstep` - Get the smallest next step to reduce uncertainty
 - `/summary` - Get session statistics
 - `/reset` - Start a new session
 - `/help` - Show this help
@@ -66,6 +95,7 @@ This tool won't give you answers. Instead, it will:
 **Think First:**
 - `/commit [view]` - State your view and confidence, face one question, then revise
 - `/positions` - Show how your positions have moved this session
+- `/history [text]` - Look back at saved positions, optionally only those mentioning some text
 
 **Session Control (v0.2):**
 - `/pin <statement>` - Mark as working assumption
@@ -76,6 +106,7 @@ This tool won't give you answers. Instead, it will:
 - `/constraints` - Show all constraints
 - `/router [type]` - Show or set router (heuristic, llm, hybrid)
 - `/trace` - Show last routing decision details
+- `/traces` - Turn the routing line on or off
 
 **Tip:** Just type your thoughts and let the agents help you explore them.
 """
@@ -123,64 +154,49 @@ def print_routing_trace(trace: RoutingTrace, verbose: bool = False):
     """Print routing trace information."""
     if verbose:
         console.print(Panel(
-            trace.format_detailed(),
+            escape(trace.format_detailed()),
             title="Routing Trace",
             border_style="dim",
         ))
     else:
-        console.print(f"[dim]{trace.format_summary()}[/dim]")
+        console.print(f"[dim]{escape(trace.format_summary())}[/dim]")
 
 
-def print_synthesis(synthesis: dict):
+def print_synthesis(synthesis: MultiLevelSynthesis):
     """Print multi-level synthesis."""
-    # TL;DR section
-    tldr_text = "\n".join(f"- {item}" for item in synthesis.get("tldr", []))
-    console.print(Panel(
-        Markdown(f"## TL;DR\n{tldr_text}"),
-        title="Summary",
-        border_style="blue"
-    ))
+    def bullets(items: list[str]) -> str:
+        return "\n".join(f"- {item}" for item in items)
 
-    # Map section
-    map_data = synthesis.get("map", {})
-    if map_data:
-        map_parts = []
-        if map_data.get("key_claims"):
-            map_parts.append("**Key Claims:**\n" + "\n".join(f"- {c}" for c in map_data["key_claims"]))
-        if map_data.get("evidence"):
-            map_parts.append("**Evidence:**\n" + "\n".join(f"- {e}" for e in map_data["evidence"]))
-        if map_data.get("assumptions"):
-            map_parts.append("**Assumptions:**\n" + "\n".join(f"- {a}" for a in map_data["assumptions"]))
-        if map_data.get("open_questions"):
-            map_parts.append("**Open Questions:**\n" + "\n".join(f"- {q}" for q in map_data["open_questions"]))
-        if map_data.get("conflicts"):
-            map_parts.append("**Conflicts:**\n" + "\n".join(f"- {c}" for c in map_data["conflicts"]))
+    if synthesis.tldr:
+        console.print(Panel(Markdown(bullets(synthesis.tldr)), title="TL;DR", border_style="blue"))
 
-        if map_parts:
-            console.print(Panel(
-                Markdown("\n\n".join(map_parts)),
-                title="Thinking Map",
-                border_style="green"
-            ))
-
-    # Next moves section
-    next_moves = synthesis.get("next_moves", [])
-    if next_moves:
-        moves_text = []
-        for move in next_moves:
-            if isinstance(move, dict):
-                priority = move.get("priority", "medium")
-                priority_color = {"high": "red", "medium": "yellow", "low": "dim"}.get(priority, "white")
-                move_type = move.get("type", "action")
-                moves_text.append(f"[{priority_color}][{priority.upper()}][/{priority_color}] ({move_type}) {move.get('action', str(move))}")
-            else:
-                moves_text.append(f"- {move}")
-
+    sections = [
+        ("Key Claims", synthesis.key_claims),
+        ("Evidence", synthesis.evidence),
+        ("Assumptions", synthesis.assumptions),
+        ("Open Questions", synthesis.open_questions),
+        ("Conflicts", synthesis.conflicts),
+    ]
+    if any(items for _, items in sections):
         console.print(Panel(
-            "\n".join(moves_text),
-            title="Next Moves",
-            border_style="magenta"
+            Markdown("\n\n".join(f"**{name}:**\n\n{bullets(items)}" for name, items in sections if items)),
+            title="Thinking Map",
+            border_style="green"
         ))
+
+    if synthesis.next_moves:
+        moves_text = []
+        for move in synthesis.next_moves:
+            if isinstance(move, dict):
+                priority = str(move.get("priority", "medium")).lower()
+                color = {"high": "red", "medium": "yellow", "low": "dim"}.get(priority, "white")
+                label = escape(f"[{priority.upper()}]")
+                kind = escape(str(move.get("type", "action")))
+                moves_text.append(f"[{color}]{label}[/{color}] ({kind}) {escape(str(move.get('action', move)))}")
+            else:
+                moves_text.append(f"- {escape(move)}")
+
+        console.print(Panel("\n".join(moves_text), title="Next Moves", border_style="magenta"))
 
 
 def print_assumptions_table(assumptions: list):
@@ -207,7 +223,7 @@ def print_assumptions_table(assumptions: list):
         table.add_row(
             str(a.id),
             f"[{color}]{a.status}[/{color}]",
-            a.content[:60] + "..." if len(a.content) > 60 else a.content,
+            escape(a.content[:60] + "..." if len(a.content) > 60 else a.content),
             str(a.turn_added),
         )
 
@@ -226,7 +242,7 @@ def print_constraints_table(constraints: list):
     table.add_column("Content")
 
     for c in constraints:
-        table.add_row(str(c.id), c.category, c.content)
+        table.add_row(str(c.id), c.category if c.hard else f"{c.category} (soft)", escape(c.content))
 
     console.print(table)
 
@@ -257,6 +273,42 @@ def print_position_check(check: PositionCheck):
     ))
 
 
+def print_history(saved: list[SavedCheck], text: str | None = None) -> None:
+    """List saved checks, oldest first, with how often and how far they moved."""
+    if text:
+        needle = text.casefold()
+        saved = [
+            s for s in saved
+            if needle in f"{s.topic}\n{s.check.before.view}\n{s.check.after.view}".casefold()
+        ]
+    if not saved:
+        console.print("[dim]No saved positions" + (" mention that" if text else " yet. Use /commit to state one") + ".[/dim]")
+        return
+
+    table = Table(title="Your Positions Over Time")
+    for name in ("Date", "Topic", "View", "Confidence"):
+        table.add_column(name, no_wrap=name in ("Date", "Confidence"))
+    for s in saved:
+        before, after = s.check.before, s.check.after
+        view = f"{before.view}\n→ {after.view}" if s.check.view_changed else after.view
+        table.add_row(
+            s.when.astimezone().strftime("%Y-%m-%d"),
+            escape(s.topic),
+            escape(view),
+            f"{before.confidence}% → {after.confidence}%",
+        )
+    console.print(table)
+
+    changed = sum(s.check.view_changed for s in saved)
+    up = sum(s.check.confidence_change > 0 for s in saved)
+    down = sum(s.check.confidence_change < 0 for s in saved)
+    console.print(
+        f"[dim]{len(saved)} position{'s' if len(saved) != 1 else ''}: you changed the view in {changed}, "
+        f"grew more confident in {up} and less confident in {down}. "
+        "Moving isn't better than holding; what matters is why.[/dim]"
+    )
+
+
 def ask_text(label: str, keep: str | None = None) -> str:
     """Prompt until something is typed. With keep, Enter returns that instead."""
     while True:
@@ -276,7 +328,9 @@ def ask_confidence(label: str) -> int:
         console.print("[dim]Enter a whole number from 0 to 100.[/dim]")
 
 
-async def run_position_check(orchestrator: ThinkingOrchestrator, view: str | None = None) -> None:
+async def run_position_check(
+    orchestrator: ThinkingOrchestrator, view: str | None = None, save: bool = True
+) -> None:
     """Commit to a position, answer one question about it, then revise."""
     before = Position(
         view=view or ask_text("Your view, in a sentence"),
@@ -285,7 +339,7 @@ async def run_position_check(orchestrator: ThinkingOrchestrator, view: str | Non
     )
 
     console.print("\n[dim]Finding one question...[/dim]")
-    question, tailored = await orchestrator.ask_about_position(before)
+    question, tailored = await interruptible(orchestrator.ask_about_position(before))
     console.print(Panel(escape(question), title="One question", border_style="cyan"))
     if not tailored:
         console.print("[dim](A standard question: the model did not give a usable one.)[/dim]")
@@ -302,6 +356,12 @@ async def run_position_check(orchestrator: ThinkingOrchestrator, view: str | Non
     check = PositionCheck(before, question, answer, after)
     orchestrator.record_position_check(check)
     print_position_check(check)
+    if save:
+        try:
+            path = save_check(orchestrator.active_session.topic, check)
+            console.print(f"[dim]Saved to {escape(str(path))}. See /history.[/dim]")
+        except OSError as e:
+            console.print(f"[yellow]Could not save this position: {escape(str(e))}[/yellow]")
 
 
 async def run_interactive_session():
@@ -311,29 +371,39 @@ async def run_interactive_session():
     try:
         client = OpenRouterClient()
     except ValueError as e:
-        console.print(f"[red]Error: {e}[/red]")
+        console.print(f"[red]Error: {escape(str(e))}[/red]")
         console.print("[dim]Please set OPENROUTER_API_KEY environment variable[/dim]")
         return
 
-    orchestrator = ThinkingOrchestrator(client)
+    config = load_config()
+    try:
+        router_type = RouterType(config.default_router)
+    except ValueError:
+        router_type = RouterType.HEURISTIC
+        console.print(f"[yellow]Unknown router {escape(repr(config.default_router))} in your settings; using heuristic.[/yellow]")
+    orchestrator = ThinkingOrchestrator(client, model=config.default_model, router_type=router_type)
 
     # Get initial topic
     console.print("\n[bold]What would you like to think about?[/bold]")
-    topic = Prompt.ask("[user]Topic[/]")
+    try:
+        topic = Prompt.ask("[user]Topic[/]")
+    except (EOFError, KeyboardInterrupt):
+        console.print()
+        return
 
     if not topic.strip():
         console.print("[dim]No topic provided. Exiting.[/dim]")
         return
 
     session = orchestrator.start_session(topic, ThinkingMode.ADAPTIVE)
-    console.print(f"\n[info]Started thinking session on: {topic}[/info]")
+    console.print(f"\n[info]Started thinking session on: {escape(topic)}[/info]")
     console.print("[info]Mode: adaptive (agents chosen based on your input)[/info]")
     console.print(f"[info]Router: {orchestrator.router_type.value}[/info]")
 
     current_mode = ThinkingMode.ADAPTIVE
     current_agent: str | None = None
     last_routing_trace: RoutingTrace | None = None
-    show_routing_traces = True  # Show routing traces by default
+    show_routing_traces = config.show_routing_traces
 
     # Callbacks for adaptive mode
     async def on_agent_response(response: AgentResponse):
@@ -355,7 +425,7 @@ async def run_interactive_session():
 
             # Handle commands
             if user_input.startswith("/"):
-                cmd_parts = user_input[1:].split(maxsplit=1)
+                cmd_parts = user_input[1:].split(maxsplit=1) or ["help"]
                 cmd = cmd_parts[0].lower()
                 arg = cmd_parts[1] if len(cmd_parts) > 1 else None
 
@@ -371,41 +441,52 @@ async def run_interactive_session():
 
                 elif cmd == "mode":
                     if arg in ["single", "parallel", "adaptive"]:
-                        current_mode = ThinkingMode(arg)
-                        console.print(f"[info]Switched to {arg} mode[/info]")
+                        current_mode = session.mode = ThinkingMode(arg)
+                        if current_mode == ThinkingMode.SINGLE:
+                            current_agent = current_agent or "socratic"
+                            console.print(f"[info]Switched to single mode, talking to {current_agent}. Use /agent to change.[/info]")
+                        else:
+                            console.print(f"[info]Switched to {arg} mode[/info]")
                     else:
                         console.print("[dim]Available modes: single, parallel, adaptive[/dim]")
 
                 elif cmd == "agent":
                     if arg in orchestrator.list_agents():
                         current_agent = arg
-                        current_mode = ThinkingMode.SINGLE
+                        current_mode = session.mode = ThinkingMode.SINGLE
                         console.print(f"[info]Now talking to {arg}. Use /mode to change.[/info]")
                     else:
                         console.print(f"[dim]Unknown agent. Available: {', '.join(orchestrator.list_agents())}[/dim]")
 
                 elif cmd == "synthesize":
-                    style = arg if arg in ["default", "memo", "outline", "debate", "todo"] else "default"
+                    style = arg or "default"
+                    if style not in ["default", "memo", "outline", "debate", "todo"]:
+                        console.print("[dim]Available styles: default, memo, outline, debate, todo[/dim]")
+                        continue
                     console.print(f"\n[info]Synthesizing your thinking session (style: {style})...[/info]")
-                    synthesis = await orchestrator.synthesize_session(style=style)
+                    synthesis = await interruptible(orchestrator.synthesize_session(style=style))
                     print_synthesis(synthesis)
+
+                elif cmd == "nextstep":
+                    step = await interruptible(orchestrator.get_smallest_uncertainty_reducer())
+                    console.print(Panel(escape(step), title="Smallest next step", border_style="magenta"))
 
                 elif cmd == "summary":
                     summary = orchestrator.get_session_summary()
                     assumptions = summary.get("assumptions", {})
                     console.print(Panel(
-                        f"**Session:** {summary.get('id')}\n"
-                        f"**Topic:** {summary.get('topic')}\n"
-                        f"**Mode:** {summary.get('mode')}\n"
-                        f"**Router:** {summary.get('router')}\n"
-                        f"**Goal:** {summary.get('goal')}\n"
-                        f"**Turns:** {summary.get('turns')}\n"
-                        f"**Insights:** {summary.get('unique_insights')}\n"
-                        f"**Open Questions:** {summary.get('open_questions')}\n"
-                        f"**Assumptions:** {assumptions.get('total', 0)} total "
+                        f"[bold]Session:[/bold] {summary.get('id')}\n"
+                        f"[bold]Topic:[/bold] {escape(summary.get('topic'))}\n"
+                        f"[bold]Mode:[/bold] {summary.get('mode')}\n"
+                        f"[bold]Router:[/bold] {summary.get('router')}\n"
+                        f"[bold]Goal:[/bold] {escape(summary.get('goal'))}\n"
+                        f"[bold]Turns:[/bold] {summary.get('turns')}\n"
+                        f"[bold]Insights:[/bold] {summary.get('unique_insights')}\n"
+                        f"[bold]Open Questions:[/bold] {summary.get('open_questions')}\n"
+                        f"[bold]Assumptions:[/bold] {assumptions.get('total', 0)} total "
                         f"({assumptions.get('open', 0)} open, {assumptions.get('confirmed', 0)} confirmed, {assumptions.get('contested', 0)} contested)\n"
-                        f"**Constraints:** {summary.get('constraints')}\n"
-                        f"**Routing Decisions:** {summary.get('routing_decisions')}",
+                        f"[bold]Constraints:[/bold] {summary.get('constraints')}\n"
+                        f"[bold]Routing Decisions:[/bold] {summary.get('routing_decisions')}",
                         title="Session Summary",
                         border_style="green"
                     ))
@@ -416,10 +497,10 @@ async def run_interactive_session():
                     if topic.strip():
                         session = orchestrator.start_session(topic, current_mode)
                         last_routing_trace = None
-                        console.print(f"[info]Started new session on: {topic}[/info]")
+                        console.print(f"[info]Started new session on: {escape(topic)}[/info]")
 
                 elif cmd == "commit":
-                    await run_position_check(orchestrator, arg)
+                    await run_position_check(orchestrator, arg, save=config.save_positions)
 
                 elif cmd == "positions":
                     if not session.position_checks:
@@ -427,14 +508,20 @@ async def run_interactive_session():
                     for check in session.position_checks:
                         print_position_check(check)
 
+                elif cmd == "history":
+                    saved, unreadable = load_checks()
+                    print_history(saved, arg)
+                    if unreadable:
+                        console.print(f"[yellow]Skipped {unreadable} saved line(s) that could not be read.[/yellow]")
+
                 # v0.2 Session Control Commands
                 elif cmd == "pin":
                     if arg:
                         try:
                             assumption = orchestrator.pin_assumption(arg)
-                            console.print(f"[green]Pinned assumption #{assumption.id}: {arg}[/green]")
+                            console.print(f"[green]Pinned assumption #{assumption.id}: {escape(arg)}[/green]")
                         except ValueError as e:
-                            console.print(f"[red]Error: {e}[/red]")
+                            console.print(f"[red]Error: {escape(str(e))}[/red]")
                     else:
                         console.print("[dim]Usage: /pin <statement to mark as working assumption>[/dim]")
 
@@ -468,13 +555,13 @@ async def run_interactive_session():
                     if arg:
                         try:
                             orchestrator.set_goal(arg)
-                            console.print(f"[green]Goal set: {arg}[/green]")
+                            console.print(f"[green]Goal set: {escape(arg)}[/green]")
                         except ValueError as e:
-                            console.print(f"[red]Error: {e}[/red]")
+                            console.print(f"[red]Error: {escape(str(e))}[/red]")
                     else:
                         goal = orchestrator.get_goal()
                         if goal:
-                            console.print(f"[info]Current goal: {goal}[/info]")
+                            console.print(f"[info]Current goal: {escape(goal)}[/info]")
                         else:
                             console.print("[dim]No goal set. Usage: /goal <what we're optimizing for>[/dim]")
 
@@ -495,9 +582,9 @@ async def run_interactive_session():
                                 content = content + " " + remaining[1] if content else remaining[1]
                         try:
                             constraint = orchestrator.add_constraint(content.strip(), category)
-                            console.print(f"[green]Added constraint #{constraint.id} [{category}]: {content.strip()}[/green]")
+                            console.print(f"[green]Added constraint #{constraint.id} ({category}): {escape(content.strip())}[/green]")
                         except ValueError as e:
-                            console.print(f"[red]Error: {e}[/red]")
+                            console.print(f"[red]Error: {escape(str(e))}[/red]")
                     else:
                         console.print("[dim]Usage: /constraint <content> [--category=time|money|ethics|scope|technical][/dim]")
 
@@ -530,7 +617,7 @@ async def run_interactive_session():
                     console.print(f"[info]Routing trace display: {status}[/info]")
 
                 else:
-                    console.print(f"[dim]Unknown command: {cmd}. Type /help for help.[/dim]")
+                    console.print(f"[dim]Unknown command: {escape(cmd)}. Type /help for help.[/dim]")
 
                 continue
 
@@ -538,23 +625,23 @@ async def run_interactive_session():
             console.print("\n[dim]Thinking...[/dim]")
 
             if current_mode == ThinkingMode.SINGLE and current_agent:
-                response = await orchestrator.think_with_agent(
+                response = await interruptible(orchestrator.think_with_agent(
                     user_input,
                     current_agent,
-                )
+                ))
                 print_agent_response(response)
 
             elif current_mode == ThinkingMode.PARALLEL:
-                responses = await orchestrator.think_parallel(user_input)
+                responses = await interruptible(orchestrator.think_parallel(user_input))
                 for response in responses:
                     print_agent_response(response)
 
             else:  # ADAPTIVE
-                responses, trace = await orchestrator.think_adaptive(
+                responses, trace = await interruptible(orchestrator.think_adaptive(
                     user_input,
                     on_agent_response=on_agent_response,
                     on_routing_trace=on_routing_trace,
-                )
+                ))
 
         except KeyboardInterrupt:
             console.print("\n\n[info]Interrupted. Type /quit to exit.[/info]")
@@ -563,11 +650,12 @@ async def run_interactive_session():
             break
 
         except Exception as e:
-            console.print(f"[red]Error: {e}[/red]")
+            console.print(f"[red]Error: {escape(str(e))}[/red]")
 
 
 def main():
     """Main entry point."""
+    signal.signal(signal.SIGINT, _on_sigint)
     asyncio.run(run_interactive_session())
 
 
