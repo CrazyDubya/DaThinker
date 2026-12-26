@@ -171,9 +171,9 @@ def print_synthesis(synthesis: MultiLevelSynthesis):
         console.print(Panel(Markdown(bullets(synthesis.tldr)), title="TL;DR", border_style="blue"))
 
     sections = [
-        ("Key Claims", synthesis.key_claims),
-        ("Evidence", synthesis.evidence),
-        ("Assumptions", synthesis.assumptions),
+        ("What You Claimed", synthesis.key_claims),
+        ("What You Based It On", synthesis.evidence),
+        ("What You May Be Assuming", synthesis.assumptions),
         ("Open Questions", synthesis.open_questions),
         ("Conflicts", synthesis.conflicts),
     ]

@@ -122,6 +122,7 @@ dathinker
 
 **Synthesis:**
 - `/synthesize [style]` - Get multi-level synthesis (memo|outline|debate|todo)
+  Your claims, evidence and assumptions are drawn only from what you typed, never from the agents' replies.
 - `/nextstep` - Get the smallest next step to reduce uncertainty
 - `/summary` - Get session statistics
 
