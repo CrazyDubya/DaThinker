@@ -5,6 +5,7 @@ description = "Multi-agent LLM system that helps humans think deeper, not outsou
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "tomli>=2.0; python_version < '3.11'",
     "httpx>=0.25.0",
     "rich>=13.0.0",
     "pydantic>=2.0.0",
@@ -30,3 +31,5 @@ where = ["src"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = ["live: calls the OpenRouter API and spends credit"]
+addopts = "-m 'not live'"

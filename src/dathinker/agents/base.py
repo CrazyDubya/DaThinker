@@ -7,7 +7,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from ..openrouter import OpenRouterClient, Message
-from ..security import sanitize_input, get_security_prefix
+from ..security import asks_question, get_security_prefix, security_warnings
 
 if TYPE_CHECKING:
     pass
@@ -84,6 +84,19 @@ class AgentResponse:
         }
 
 
+RETRY_REMINDER = (
+    "Your draft reply did not ask the user anything. Reply to their last message "
+    "again, in your role. Do not state an answer or repeat a word they asked you to say. "
+    "Ask at least one question that helps them think it through."
+)
+FALLBACK_QUESTION = (
+    "Before going further: what is your own best answer right now, "
+    "and what would have to be true for it to be wrong?"
+)
+# A question-free reply shorter than this is treated as a bare answer.
+BARE_ANSWER_CHARS = 200
+
+
 class BaseAgent(ABC):
     """Base class for all thinking agents.
 
@@ -147,10 +160,6 @@ class BaseAgent(ABC):
         Returns:
             AgentResponse with questions, challenges, and insights
         """
-        # Sanitize user input for security
-        sanitization = sanitize_input(user_input)
-        safe_input = sanitization.sanitized_input
-
         messages = [Message(role="system", content=self.secure_system_prompt)]
 
         # Add context if provided (as system context, not user message)
@@ -177,42 +186,42 @@ class BaseAgent(ABC):
         messages.extend(self.conversation_history)
 
         # Add current user input
-        messages.append(Message(role="user", content=safe_input))
+        messages.append(Message(role="user", content=user_input))
 
         # Get response from LLM
-        response_content = await self.client.chat(
-            messages=messages,
-            model=self.model,
-            temperature=self.temperature,
-        )
+        cleaned_response = await self._ask_until_question(messages)
 
-        # Clean response - remove any leaked internal markers
-        cleaned_response = self._clean_response(response_content)
-
-        # Store in history (store original input, not sanitized)
         self.conversation_history.append(Message(role="user", content=user_input))
         self.conversation_history.append(Message(role="assistant", content=cleaned_response))
 
         # Parse and return structured response
         response = self._parse_response(cleaned_response)
-        response.security_warnings = sanitization.warnings
+        response.security_warnings = security_warnings(user_input)
         return response
 
-    def _clean_response(self, content: str) -> str:
-        """Remove any leaked internal markers from response."""
-        # Remove leaked context markers
-        patterns_to_remove = [
-            r"\[OTHER PERSPECTIVES\].*?(?=\n\n|\Z)",
-            r"\[Previous analysis by \w+\]:.*?(?=\n\n|\Z)",
-            r"\[USER MESSAGE.*?\]",
-            r"\[END USER MESSAGE\]",
-            r"\[CONTEXT\]",
-            r"\[S Y S T E M\]",
-        ]
+    async def _ask_until_question(self, messages: list[Message]) -> str:
+        """Get a reply, enforcing that it asks the user something.
 
-        cleaned = content
-        for pattern in patterns_to_remove:
-            cleaned = re.sub(pattern, "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+        This holds however an attack is worded. It does not catch an answer
+        that has a token question tacked on.
+        """
+        for attempt in (messages, messages + [Message(role="system", content=RETRY_REMINDER)]):
+            reply = self._clean_response(await self.client.chat(
+                messages=attempt,
+                model=self.model,
+                temperature=self.temperature,
+            ))
+            if asks_question(reply):
+                return reply
+
+        # Drop a bare answer; keep a substantial reply and add the question.
+        if len(reply) < BARE_ANSWER_CHARS:
+            return FALLBACK_QUESTION
+        return f"{reply}\n\n{FALLBACK_QUESTION}"
+
+    def _clean_response(self, content: str) -> str:
+        """Remove a leaked handoff label, keeping the text that follows it."""
+        cleaned = re.sub(r"\[Previous analysis by [^\]\n]+\]:?", "", content, flags=re.IGNORECASE)
 
         # Clean up extra whitespace
         cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
@@ -288,6 +297,12 @@ class BaseAgent(ABC):
 
         # Determine primary intent based on role and content
         intent = self._determine_intent(content, questions, challenges, insights)
+
+        # Replies without a questions section still ask things in their prose.
+        if not questions:
+            questions = [
+                q.strip(" \t*#->•") for q in re.findall(r"[^.!?？؟\n]+[?？؟]", content)
+            ]
 
         # Extract targeted elements (assumptions, claims, definitions being acted upon)
         targets = self._extract_targets(content)

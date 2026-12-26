@@ -215,7 +215,7 @@ async def run_scenario(orchestrator: ThinkingOrchestrator, scenario: TestScenari
         print(f"USER: {thought[:100]}..." if len(thought) > 100 else f"USER: {thought}")
 
         try:
-            responses = await orchestrator.think_adaptive(thought)
+            responses, _ = await orchestrator.think_adaptive(thought)
 
             agent_responses = []
             turn_indicators = {}

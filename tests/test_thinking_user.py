@@ -178,7 +178,7 @@ class DaThinkerTester:
             print(f"USER: {current_input}\n")
 
             # Get agent responses
-            responses = await self.orchestrator.think_adaptive(current_input)
+            responses, _ = await self.orchestrator.think_adaptive(current_input)
 
             agent_responses = []
             for resp in responses:

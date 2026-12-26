@@ -32,7 +32,7 @@ class DaThinkerConfig:
 
     # Model Configuration
     default_model: str = "balanced"
-    fast_model: str = "google/gemma-2-9b-it"
+    fast_model: str = "meta-llama/llama-3.1-8b-instruct"
     balanced_model: str = "meta-llama/llama-3.1-8b-instruct"
     reasoning_model: str = "openai/gpt-4o-mini"
 
@@ -83,34 +83,13 @@ def load_toml_config(config_path: Path) -> dict:
         return {}
 
     try:
-        # Try tomllib (Python 3.11+) first
         try:
             import tomllib
-            with open(config_path, "rb") as f:
-                return tomllib.load(f)
-        except ImportError:
-            pass
+        except ImportError:  # Python 3.10
+            import tomli as tomllib
 
-        # Fall back to toml package
-        try:
-            import toml
-            return toml.load(config_path)
-        except ImportError:
-            pass
-
-        # Manual parsing for simple cases
-        config = {}
-        with open(config_path) as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or line.startswith("["):
-                    continue
-                if "=" in line:
-                    key, value = line.split("=", 1)
-                    key = key.strip()
-                    value = value.strip().strip('"').strip("'")
-                    config[key] = value
-        return config
+        with open(config_path, "rb") as f:
+            return tomllib.load(f)
 
     except Exception as e:
         logger.warning(f"Failed to load config from {config_path}: {e}")
